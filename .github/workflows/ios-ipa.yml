@@ -10,14 +10,23 @@ permissions:
 
 jobs:
   build-ipa:
-    runs-on: macos-13
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-26]
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
 
+      - name: 查看编译环境
+        run: |
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+
       - name: 安装 XcodeGen 并生成工程
         run: |
-          brew install xcodegen
+          brew install xcodegen || brew upgrade xcodegen
           xcodegen generate
           ls -la
 
@@ -35,19 +44,21 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build > build.log 2>&1
           echo "exit_code=$?" | tee build.status
-          tail -n 60 build.log
+          tail -n 80 build.log
 
       - name: 上传构建日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
+          name: build-log-${{ matrix.runner }}
           path: |
             build.log
             build.status
 
-      - name: 打包并发布到 ipa 分支
+      - name: 打包并发布到对应分支
         if: always()
+        env:
+          RUNNER_TAG: ${{ matrix.runner }}
         run: |
           mkdir -p out
           cp build.log out/ 2>/dev/null || true
@@ -58,14 +69,16 @@ jobs:
             cp -R "$APP" Payload/
             zip -qry out/MiaoYin-unsigned.ipa Payload
             ls -lh out/MiaoYin-unsigned.ipa
+            echo "成功：$RUNNER_TAG 已生成 IPA" > out/note.txt
           else
-            echo "没有找到 MiaoYin.app，IPA 未生成" > out/note.txt
+            echo "没有找到 MiaoYin.app，IPA 未生成（$RUNNER_TAG）" > out/note.txt
           fi
+          echo "$RUNNER_TAG" > out/runner.txt
           cd out
           git init -q
-          git checkout -q -b ipa
+          git checkout -q -b "ipa-$RUNNER_TAG"
           git config user.email actions@github.com
           git config user.name "构建机器人"
           git add -A
-          git commit -q -m "构建产物：$(date -u '+%Y-%m-%d %H:%M')" || true
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ipa
+          git commit -q -m "构建产物：$RUNNER_TAG $(date -u '+%Y-%m-%d %H:%M')" || true
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "ipa-$RUNNER_TAG"
