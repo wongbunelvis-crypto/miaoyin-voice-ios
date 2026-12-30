@@ -10,11 +10,7 @@ permissions:
 
 jobs:
   build-ipa:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15-intel, macos-26]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
@@ -24,11 +20,17 @@ jobs:
           xcodebuild -version || true
           xcrun --sdk iphoneos --show-sdk-version || true
 
+      - name: 生成应用图标
+        run: |
+          chmod +x Support/make_icon.sh
+          bash Support/make_icon.sh || echo "图标生成失败，继续编译"
+          ls -la Sources/Assets.xcassets/AppIcon.appiconset || true
+
       - name: 安装 XcodeGen 并生成工程
         run: |
           brew install xcodegen || brew upgrade xcodegen
           xcodegen generate
-          ls -la
+          grep -n "INFOPLIST_FILE" MiaoYin.xcodeproj/project.pbxproj || true
 
       - name: 编译（不签名）
         run: |
@@ -38,6 +40,7 @@ jobs:
             -scheme MiaoYin \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -46,19 +49,8 @@ jobs:
           echo "exit_code=$?" | tee build.status
           tail -n 80 build.log
 
-      - name: 上传构建日志
+      - name: 把产物与日志发到 ipa-build 分支
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-${{ matrix.runner }}
-          path: |
-            build.log
-            build.status
-
-      - name: 打包并发布到对应分支
-        if: always()
-        env:
-          RUNNER_TAG: ${{ matrix.runner }}
         run: |
           mkdir -p out
           cp build.log out/ 2>/dev/null || true
@@ -69,16 +61,17 @@ jobs:
             cp -R "$APP" Payload/
             zip -qry out/MiaoYin-unsigned.ipa Payload
             ls -lh out/MiaoYin-unsigned.ipa
-            echo "成功：$RUNNER_TAG 已生成 IPA" > out/note.txt
+            echo "成功：已生成 IPA" > out/note.txt
+            /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP/Info.plist" || true
+            ls "$APP" | grep -i "AppIcon" || true
           else
-            echo "没有找到 MiaoYin.app，IPA 未生成（$RUNNER_TAG）" > out/note.txt
+            echo "没有找到 MiaoYin.app，IPA 未生成" > out/note.txt
           fi
-          echo "$RUNNER_TAG" > out/runner.txt
           cd out
           git init -q
-          git checkout -q -b "ipa-$RUNNER_TAG"
+          git checkout -q -b ipa-build
           git config user.email actions@github.com
           git config user.name "构建机器人"
           git add -A
-          git commit -q -m "构建产物：$RUNNER_TAG $(date -u '+%Y-%m-%d %H:%M')" || true
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "ipa-$RUNNER_TAG"
+          git commit -q -m "构建产物：$(date -u '+%Y-%m-%d %H:%M')" || true
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ipa-build
