@@ -15,15 +15,15 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
-      - name: 安装 XcodeGen
-        run: brew install xcodegen
-
-      - name: 生成 Xcode 工程
+      - name: 安装 XcodeGen 并生成工程
         run: |
+          brew install xcodegen
           xcodegen generate
+          ls -la
 
       - name: 编译（不签名）
         run: |
+          set +e
           xcodebuild \
             -project MiaoYin.xcodeproj \
             -scheme MiaoYin \
@@ -33,27 +33,39 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
+            build > build.log 2>&1
+          echo "exit_code=$?" | tee build.status
+          tail -n 60 build.log
 
-      - name: 打包成 IPA
-        run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/MiaoYin.app Payload/
-          zip -qry MiaoYin-unsigned.ipa Payload
-          ls -lh MiaoYin-unsigned.ipa
-
-      - name: 上传构建产物
+      - name: 上传构建日志
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MiaoYin-ipa
-          path: MiaoYin-unsigned.ipa
+          name: build-log
+          path: |
+            build.log
+            build.status
 
-      - name: 发布到 Release（可直接下载）
+      - name: 打包并发布到 ipa 分支
+        if: always()
         run: |
-          gh release create v1.0.0 MiaoYin-unsigned.ipa \
-            --title "喵音变声 iOS 1.0.0" \
-            --notes "未签名安装包：用 AltStore 或 Sideloadly 用自己的 Apple ID 签名后即可安装。" \
-            --repo "$GITHUB_REPOSITORY" || \
-          gh release upload v1.0.0 MiaoYin-unsigned.ipa --clobber --repo "$GITHUB_REPOSITORY"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mkdir -p out
+          cp build.log out/ 2>/dev/null || true
+          cp build.status out/ 2>/dev/null || true
+          APP="build/Build/Products/Release-iphoneos/MiaoYin.app"
+          if [ -d "$APP" ]; then
+            mkdir -p Payload
+            cp -R "$APP" Payload/
+            zip -qry out/MiaoYin-unsigned.ipa Payload
+            ls -lh out/MiaoYin-unsigned.ipa
+          else
+            echo "没有找到 MiaoYin.app，IPA 未生成" > out/note.txt
+          fi
+          cd out
+          git init -q
+          git checkout -q -b ipa
+          git config user.email actions@github.com
+          git config user.name "构建机器人"
+          git add -A
+          git commit -q -m "构建产物：$(date -u '+%Y-%m-%d %H:%M')" || true
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ipa
