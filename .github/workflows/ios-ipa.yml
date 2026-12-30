@@ -1,0 +1,59 @@
+name: 构建 iOS 安装包
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          xcodegen generate
+
+      - name: 编译（不签名）
+        run: |
+          xcodebuild \
+            -project MiaoYin.xcodeproj \
+            -scheme MiaoYin \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 打包成 IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MiaoYin.app Payload/
+          zip -qry MiaoYin-unsigned.ipa Payload
+          ls -lh MiaoYin-unsigned.ipa
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiaoYin-ipa
+          path: MiaoYin-unsigned.ipa
+
+      - name: 发布到 Release（可直接下载）
+        run: |
+          gh release create v1.0.0 MiaoYin-unsigned.ipa \
+            --title "喵音变声 iOS 1.0.0" \
+            --notes "未签名安装包：用 AltStore 或 Sideloadly 用自己的 Apple ID 签名后即可安装。" \
+            --repo "$GITHUB_REPOSITORY" || \
+          gh release upload v1.0.0 MiaoYin-unsigned.ipa --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
